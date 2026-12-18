@@ -1,7 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { Node, SyntaxKind } from 'ts-morph';
-import type { ObjectBindingPattern, Symbol as TsSymbol, Type } from 'ts-morph';
+import { Node, SyntaxKind, VariableDeclarationKind } from 'ts-morph';
+import type {
+  ArrayLiteralExpression,
+  CallExpression,
+  ObjectBindingPattern,
+  ObjectLiteralExpression,
+  Symbol as TsSymbol,
+  Type,
+} from 'ts-morph';
 import { scanRouteEntries } from './routes.js';
 import { declarationsOf, unwrap } from './scan-utils.js';
 import { isProtected } from './types.js';
@@ -32,6 +39,16 @@ export interface OpenApiParameter {
 export interface OpenApiSchema {
   type?: string;
   properties?: Record<string, OpenApiSchema>;
+  items?: OpenApiSchema;
+}
+
+export interface OpenApiResponse {
+  description: string;
+  content?: {
+    'application/json': {
+      schema: OpenApiSchema;
+    };
+  };
 }
 
 export interface OpenApiRequestBody {
@@ -46,7 +63,7 @@ export interface OpenApiOperation {
   parameters?: OpenApiParameter[];
   requestBody?: OpenApiRequestBody;
   security?: Array<Record<string, string[]>>;
-  responses: Record<string, { description: string }>;
+  responses: Record<string, OpenApiResponse>;
 }
 
 export interface OpenApiDocument {
@@ -129,9 +146,7 @@ export function generateOpenApi(dir = '.'): DocsResult {
 
     const opMethod = method as OpenApiHttpMethod;
     const op: OpenApiOperation = {
-      responses: {
-        '200': { description: 'OK' },
-      },
+      responses: toResponseObject(extractResponseSchemas(handlerNodes)),
     };
 
     if (converted.parameters.length > 0) {
@@ -249,6 +264,207 @@ function toOpenApiPath(
   }
 
   return { openApiPath: '/' + out.join('/'), parameters };
+}
+
+// ------------------------------------------------------------ response schemas
+
+/**
+ * Reads `res.json(...)`, `res.send(...)`, and `res.status(n).json/send(...)`
+ * (Fastify's `reply.code(n)` included) when the argument is an object or array
+ * literal. Property types come only from literals. Anything else is `{}`.
+ */
+function extractResponseSchemas(handlerNodes: Node[]): Map<string, OpenApiSchema> {
+  const found = new Map<string, OpenApiSchema>();
+  for (const raw of handlerNodes) {
+    const fn = resolveFunction(raw);
+    if (!fn || !Node.isFunctionLikeDeclaration(fn)) continue;
+    const resSym = responseSymbol(fn);
+    if (!resSym) continue;
+    for (const call of fn.getDescendantsOfKind(SyntaxKind.CallExpression)) {
+      const hit = matchResponseCall(call, resSym);
+      if (!hit || found.has(hit.status)) continue;
+      found.set(hit.status, hit.schema);
+    }
+  }
+  return found;
+}
+
+function toResponseObject(found: Map<string, OpenApiSchema>): OpenApiOperation['responses'] {
+  if (found.size === 0) return { '200': { description: 'OK' } };
+  const responses: OpenApiOperation['responses'] = {};
+  for (const status of [...found.keys()].sort((a, b) => Number(a) - Number(b))) {
+    responses[status] = {
+      description: 'OK',
+      content: {
+        'application/json': { schema: found.get(status)! },
+      },
+    };
+  }
+  return responses;
+}
+
+function responseSymbol(fn: Node): TsSymbol | undefined {
+  if (!Node.isFunctionLikeDeclaration(fn)) return undefined;
+  const param = fn.getParameters()[1];
+  if (!param) return undefined;
+  const name = param.getNameNode();
+  if (!Node.isIdentifier(name)) return undefined;
+  return param.getSymbol();
+}
+
+function matchResponseCall(
+  call: CallExpression,
+  resSym: TsSymbol,
+): { status: string; schema: OpenApiSchema } | undefined {
+  const expr = call.getExpression();
+  if (!Node.isPropertyAccessExpression(expr)) return undefined;
+  const method = expr.getName();
+  if (method !== 'json' && method !== 'send') return undefined;
+  const arg = call.getArguments()[0];
+  if (!arg) return undefined;
+  const schema = schemaFromJsonLiteral(arg);
+  if (!schema) return undefined;
+  const status = statusOfReceiver(stripExpr(expr.getExpression()), resSym);
+  if (!status) return undefined;
+  return { status, schema };
+}
+
+/** `res` => 200. `res.status(201)` / `reply.code(201)` => that literal status. */
+function statusOfReceiver(receiver: Node, resSym: TsSymbol): string | undefined {
+  if (Node.isIdentifier(receiver)) {
+    return receiver.getSymbol() === resSym ? '200' : undefined;
+  }
+  if (!Node.isCallExpression(receiver)) return undefined;
+  const access = receiver.getExpression();
+  if (!Node.isPropertyAccessExpression(access)) return undefined;
+  const setter = access.getName();
+  if (setter !== 'status' && setter !== 'code') return undefined;
+  const base = stripExpr(access.getExpression());
+  if (!Node.isIdentifier(base) || base.getSymbol() !== resSym) return undefined;
+  const arg = receiver.getArguments()[0];
+  if (!arg) return undefined;
+  const literal = stripExpr(arg);
+  if (!Node.isNumericLiteral(literal)) return undefined;
+  const code = literal.getLiteralValue();
+  if (!Number.isInteger(code) || code < 100 || code > 599) return undefined;
+  return String(code);
+}
+
+function schemaFromJsonLiteral(expr: Node): OpenApiSchema | undefined {
+  const seen = new Set<TsSymbol>();
+  const node = resolveExpr(expr, seen);
+  if (Node.isObjectLiteralExpression(node)) return schemaFromObject(node, seen);
+  if (Node.isArrayLiteralExpression(node)) return schemaFromArray(node, seen);
+  return undefined;
+}
+
+function valueSchema(expr: Node, seen: Set<TsSymbol>): OpenApiSchema {
+  const node = resolveExpr(expr, seen);
+  if (Node.isStringLiteral(node) || Node.isNoSubstitutionTemplateLiteral(node)) {
+    return { type: 'string' };
+  }
+  if (Node.isNumericLiteral(node)) return { type: 'number' };
+  if (node.getKind() === SyntaxKind.TrueKeyword || node.getKind() === SyntaxKind.FalseKeyword) {
+    return { type: 'boolean' };
+  }
+  if (Node.isPrefixUnaryExpression(node)) {
+    const op = node.getOperatorToken().getKind();
+    const operand = stripExpr(node.getOperand());
+    if (
+      (op === SyntaxKind.PlusToken || op === SyntaxKind.MinusToken) &&
+      Node.isNumericLiteral(operand)
+    ) {
+      return { type: 'number' };
+    }
+  }
+  if (Node.isObjectLiteralExpression(node)) return schemaFromObject(node, seen);
+  if (Node.isArrayLiteralExpression(node)) return schemaFromArray(node, seen);
+  return {};
+}
+
+function schemaFromObject(obj: ObjectLiteralExpression, seen: Set<TsSymbol>): OpenApiSchema {
+  const properties: Record<string, OpenApiSchema> = {};
+  for (const prop of obj.getProperties()) {
+    if (Node.isSpreadAssignment(prop) || !isDataProperty(prop)) continue;
+    if (Node.isShorthandPropertyAssignment(prop)) {
+      properties[prop.getName()] = valueSchema(prop.getNameNode(), seen);
+      continue;
+    }
+    if (!Node.isPropertyAssignment(prop)) continue;
+    const name = literalPropertyName(prop.getNameNode());
+    const init = prop.getInitializer();
+    if (name === undefined || !init) continue;
+    properties[name] = valueSchema(init, seen);
+  }
+  return { type: 'object', properties };
+}
+
+function isDataProperty(prop: Node): boolean {
+  return (
+    Node.isShorthandPropertyAssignment(prop) ||
+    Node.isPropertyAssignment(prop) ||
+    Node.isSpreadAssignment(prop)
+  );
+}
+
+function schemaFromArray(arr: ArrayLiteralExpression, seen: Set<TsSymbol>): OpenApiSchema {
+  const elements = arr.getElements();
+  if (
+    elements.length === 0 ||
+    elements.some((el) => Node.isSpreadElement(el) || Node.isOmittedExpression(el))
+  ) {
+    return { type: 'array' };
+  }
+  const items = elements.map((el) => valueSchema(el, seen));
+  const first = items[0]!;
+  if (items.every((item) => sameSchema(item, first))) {
+    return { type: 'array', items: first };
+  }
+  return { type: 'array' };
+}
+
+function literalPropertyName(nameNode: Node): string | undefined {
+  if (Node.isIdentifier(nameNode)) return nameNode.getText();
+  if (Node.isStringLiteral(nameNode) || Node.isNoSubstitutionTemplateLiteral(nameNode)) {
+    return nameNode.getLiteralValue();
+  }
+  if (Node.isNumericLiteral(nameNode)) return nameNode.getText();
+  return undefined;
+}
+
+/** Follows `const` bindings to their initializer. Anything else stays unresolved. */
+function resolveExpr(expr: Node, seen: Set<TsSymbol>): Node {
+  const node = stripExpr(expr);
+  if (!Node.isIdentifier(node)) return node;
+  const sym = node.getSymbol();
+  if (!sym || seen.has(sym)) return node;
+  const decl = sym.getDeclarations().find((d) => Node.isVariableDeclaration(d));
+  if (!decl) return node;
+  const list = decl.getParent();
+  if (!Node.isVariableDeclarationList(list)) return node;
+  if (list.getDeclarationKind() !== VariableDeclarationKind.Const) return node;
+  const init = decl.getInitializer();
+  if (!init) return node;
+  seen.add(sym);
+  return resolveExpr(init, seen);
+}
+
+function stripExpr(node: Node): Node {
+  let cur = node;
+  while (
+    Node.isParenthesizedExpression(cur) ||
+    Node.isAsExpression(cur) ||
+    Node.isSatisfiesExpression(cur) ||
+    Node.isNonNullExpression(cur) ||
+    Node.isTypeAssertion(cur)
+  ) {
+    cur = cur.getExpression();
+  }
+  return cur;
+}
+
+function sameSchema(a: OpenApiSchema, b: OpenApiSchema): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 // ------------------------------------------------------------ body extraction

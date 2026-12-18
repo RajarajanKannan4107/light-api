@@ -111,7 +111,7 @@
           }
         },
         "responses": {
-          "200": { "description": "Created from the request body because no response schema is declared" }
+          "200": { "description": "No response schema, so the mock body is an empty object" }
         }
       }
     }

@@ -6,6 +6,7 @@ export type {
   OpenApiOperation,
   OpenApiParameter,
   OpenApiRequestBody,
+  OpenApiResponse,
   OpenApiSchema,
   UnresolvedRouteDoc,
 } from './docs.js';

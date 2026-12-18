@@ -160,11 +160,8 @@ describe('mock server', () => {
     expect(user.name).toMatch(/\s/);
 
     const orderRes = await fetch(`${server.url}/orders`, { method: 'POST' });
-    const order = (await orderRes.json()) as { email: string; price: number };
     expect(orderRes.status).toBe(200);
-    expect(Object.keys(order).sort()).toEqual(['email', 'price']);
-    expect(order.email).toMatch(EMAIL);
-    expect(order.price).toEqual(expect.any(Number));
+    expect(await orderRes.json()).toEqual({});
 
     const missing = await fetch(`${server.url}/nope`);
     expect(missing.status).toBe(404);
@@ -244,7 +241,7 @@ describe('mock server', () => {
 
     const created = await fetch(`${server.url}/users`, { method: 'POST' });
     const body = (await created.json()) as Record<string, unknown>;
-    expect(created.status).toBe(200);
+    expect(created.status).toBe(201);
     expect(Object.keys(body).sort()).toEqual(['age', 'email', 'name', 'role']);
     expect(body.email).toMatch(EMAIL);
     expect(body.name).toMatch(/\s/);
@@ -254,13 +251,64 @@ describe('mock server', () => {
     expect(String(body.age)).not.toMatch(/\s|@/);
 
     const health = await fetch(`${server.url}/health`);
-    expect(await health.json()).toEqual({});
+    const healthBody = (await health.json()) as { ok: boolean };
+    expect(health.status).toBe(200);
+    expect(Object.keys(healthBody)).toEqual(['ok']);
+    expect(healthBody.ok).toEqual(expect.any(Boolean));
 
     const updated = await fetch(`${server.url}/users/abc`, { method: 'PUT' });
     const putBody = (await updated.json()) as Record<string, unknown>;
-    expect(Object.keys(putBody)).toEqual(['displayName']);
+    expect(Object.keys(putBody).sort()).toEqual(['displayName', 'id']);
+    expect(putBody.id).toMatch(UUID);
     expect(putBody.displayName).toEqual(expect.any(String));
 
+    const catalogRes = await fetch(`${server.url}/catalog`);
+    expect(catalogRes.status).toBe(200);
+    const catalog = (await catalogRes.json()) as {
+      title: string;
+      price: number;
+      discount: number;
+      inStock: boolean;
+      tags: string[];
+      seller: { name: string; rating: number };
+      variants: Array<{ sku: string; qty: number }>;
+      label: string;
+      extra: string;
+      mixed: unknown[];
+      related: unknown[];
+    };
+    expect(Object.keys(catalog).sort()).toEqual([
+      'discount',
+      'extra',
+      'inStock',
+      'label',
+      'mixed',
+      'price',
+      'related',
+      'seller',
+      'tags',
+      'title',
+      'variants',
+    ]);
+    expect(catalog.title).toEqual(expect.any(String));
+    expect(catalog.price).toEqual(expect.any(Number));
+    expect(catalog.price).toBeGreaterThan(0);
+    expect(catalog.discount).toEqual(expect.any(Number));
+    expect(catalog.inStock).toEqual(expect.any(Boolean));
+    expect(catalog.tags).toHaveLength(2);
+    expect(catalog.tags.every((tag) => typeof tag === 'string')).toBe(true);
+    expect(catalog.seller.name).toMatch(/\s/);
+    expect(catalog.seller.rating).toEqual(expect.any(Number));
+    expect(catalog.variants).toHaveLength(2);
+    expect(Object.keys(catalog.variants[0]!).sort()).toEqual(['qty', 'sku']);
+    expect(catalog.variants[0]!.sku).toEqual(expect.any(String));
+    expect(catalog.variants[0]!.qty).toEqual(expect.any(Number));
+    expect(catalog.label).toEqual(expect.any(String));
+    expect(catalog.extra).toEqual(expect.any(String));
+    expect(catalog.mixed).toHaveLength(2);
+    expect(catalog.related).toHaveLength(2);
+
+    expect(await (await fetch(`${server.url}/posts/p/comments/c`)).json()).toEqual({});
     expect((await fetch(`${server.url}/webhook`)).status).toBe(404);
   });
 

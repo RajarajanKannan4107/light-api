@@ -94,8 +94,8 @@ function resolveResponse(
 
 /**
  * Picks the JSON schema a mock response should follow.
- * Prefers a 2xx response schema (200 first), then the request body schema.
- * When neither exists, the response is an empty object — nothing is invented.
+ * Uses the first 2xx response that declares an application/json schema
+ * (200 before other 2xx codes). With no response schema, the body is `{}`.
  */
 export function responsePlan(operation: MockOperation, spec: MockableSpec): ResponsePlan {
   const responses = operation.responses ?? {};
@@ -112,9 +112,6 @@ export function responsePlan(operation: MockOperation, spec: MockableSpec): Resp
     const schema = schemaFromContent(response?.content);
     if (schema) return { status: Number(code), schema };
   }
-
-  const body = schemaFromContent(operation.requestBody?.content);
-  if (body) return { status: 200, schema: body };
 
   return { status: 200, schema: { type: 'object', properties: {} } };
 }

@@ -26,5 +26,29 @@
   },
   "devDependencies": {
     "@lightapi/core": "*"
-  }
+  },
+  "author": "Rajarajan Kannan",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/RajarajanKannan4107/light-api.git",
+    "directory": "packages/cli"
+  },
+  "bugs": {
+    "url": "https://github.com/RajarajanKannan4107/light-api/issues"
+  },
+  "homepage": "https://github.com/RajarajanKannan4107/light-api#readme",
+  "keywords": [
+    "express",
+    "openapi",
+    "cli",
+    "mock",
+    "api",
+    "developer-tools"
+  ],
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ]
 }

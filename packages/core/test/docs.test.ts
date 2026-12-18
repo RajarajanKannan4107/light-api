@@ -22,6 +22,7 @@ describe('generateOpenApi: docs-api', () => {
       '/users',
       '/users/{id}',
       '/posts/{postId}/comments/{commentId}',
+      '/catalog',
     ]);
 
     expect(spec.paths['/users/{id}']!.get!.parameters).toEqual([
@@ -49,6 +50,82 @@ describe('generateOpenApi: docs-api', () => {
       spec.paths['/users/{id}']!.put!.requestBody!.content['application/json'].schema;
     expect(putUserBody.properties).toEqual({
       displayName: {},
+    });
+  });
+
+  it('infers JSON response schemas from res.json, res.send, and res.status(n).json literals', async () => {
+    await SwaggerParser.validate(structuredClone(spec) as never);
+
+    expect(spec.paths['/health']!.get!.responses).toEqual({
+      '200': {
+        description: 'OK',
+        content: {
+          'application/json': {
+            schema: { type: 'object', properties: { ok: { type: 'boolean' } } },
+          },
+        },
+      },
+    });
+
+    expect(spec.paths['/users']!.post!.responses).toEqual({
+      '201': {
+        description: 'OK',
+        content: {
+          'application/json': {
+            schema: {
+              type: 'object',
+              properties: { email: {}, name: {}, role: {}, age: {} },
+            },
+          },
+        },
+      },
+    });
+
+    expect(
+      spec.paths['/users/{id}']!.get!.responses['200']!.content!['application/json'].schema,
+    ).toEqual({
+      type: 'object',
+      properties: { id: {} },
+    });
+    expect(
+      spec.paths['/users/{id}']!.put!.responses['200']!.content!['application/json'].schema,
+    ).toEqual({
+      type: 'object',
+      properties: { id: {}, displayName: {} },
+    });
+    expect(spec.paths['/users/{id}']!.delete!.responses).toEqual({
+      '200': { description: 'OK' },
+    });
+    expect(spec.paths['/posts/{postId}/comments/{commentId}']!.get!.responses).toEqual({
+      '200': { description: 'OK' },
+    });
+
+    expect(
+      spec.paths['/catalog']!.get!.responses['200']!.content!['application/json'].schema,
+    ).toEqual({
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        price: { type: 'number' },
+        discount: { type: 'number' },
+        inStock: { type: 'boolean' },
+        tags: { type: 'array', items: { type: 'string' } },
+        seller: {
+          type: 'object',
+          properties: { name: { type: 'string' }, rating: { type: 'number' } },
+        },
+        variants: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { sku: { type: 'string' }, qty: { type: 'number' } },
+          },
+        },
+        label: { type: 'string' },
+        extra: {},
+        mixed: { type: 'array' },
+        related: { type: 'array' },
+      },
     });
   });
 

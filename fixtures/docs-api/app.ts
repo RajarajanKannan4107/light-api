@@ -27,6 +27,23 @@ app.get('/posts/:postId/comments/:commentId', (req, res) => {
   res.json(req.params);
 });
 
+app.get('/catalog', (req, res) => {
+  const label = 'featured';
+  res.send({
+    title: 'Lamp',
+    price: 19.5,
+    discount: -2.5,
+    inStock: true,
+    tags: ['home', 'light'],
+    seller: { name: 'Ada', rating: 5 },
+    variants: [{ sku: 'brass', qty: 2 }],
+    label,
+    extra: req.query.q,
+    mixed: [1, 'a'],
+    related: [],
+  });
+});
+
 app.all('/webhook', (_req, res) => {
   res.send('ok');
 });
