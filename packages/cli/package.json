@@ -1,6 +1,6 @@
 {
-  "name": "lightapi",
-  "version": "0.1.0",
+  "name": "@rajarajan7117/lightapi",
+  "version": "0.1.2",
   "description": "Lightweight backend dev toolkit CLI for Express + Mongoose projects",
   "type": "module",
   "main": "./dist/index.js",

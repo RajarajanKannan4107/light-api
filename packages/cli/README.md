@@ -5,13 +5,13 @@ Lightweight backend dev toolkit. Scan your Express or Fastify app, generate Open
 ## Install
 
 ```
-npm install -D lightapi
+npm install -D @rajarajan7117/lightapi
 ```
 
 Or run without installing:
 
 ```
-npx lightapi routes .
+npx @rajarajan7117/lightapi routes .
 ```
 
 ## Usage
