@@ -1,0 +1,9 @@
+node_modules/
+dist/
+coverage/
+*.tgz
+.DS_Store
+routes.html
+openapi.json
+openapi.yaml
+.env

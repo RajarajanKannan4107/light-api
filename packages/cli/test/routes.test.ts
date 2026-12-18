@@ -1,0 +1,102 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import pc from 'picocolors';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { scanRoutes } from '@lightapi/core';
+import type { RouteInfo } from '@lightapi/core';
+import { buildProgram } from '../src/index.js';
+import { renderRoutesHtml, renderRoutesTable } from '../src/render/routes.js';
+
+const fixtures = fileURLToPath(new URL('../../../fixtures/', import.meta.url));
+const basic = path.join(fixtures, 'express-basic');
+const nested = path.join(fixtures, 'express-nested');
+
+async function run(...args: string[]): Promise<string> {
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    await buildProgram().parseAsync(['node', 'lightapi', ...args]);
+    return log.mock.calls.map((c) => c.join(' ')).join('\n');
+  } finally {
+    vi.restoreAllMocks();
+  }
+}
+
+afterEach(() => vi.restoreAllMocks());
+
+describe('lightapi routes', () => {
+  it('--json prints the scanner output unchanged', async () => {
+    const out = await run('routes', basic, '--json');
+    const parsed = JSON.parse(out) as RouteInfo[];
+    expect(parsed).toEqual(scanRoutes(basic));
+    expect(parsed[0]).toMatchObject({ method: 'GET', path: '/health', file: 'app.ts' });
+  });
+
+  it('prints a table that marks unprotected routes', async () => {
+    const out = await run('routes', basic);
+    expect(out).toContain('METHOD');
+    expect(out).toContain('/users/:id');
+    const health = out.split('\n').find((l) => l.includes('/health'))!;
+    expect(health).toContain('UNPROTECTED');
+    const byId = out.split('\n').find((l) => l.includes('GET') && l.includes('/users/:id'))!;
+    expect(byId).toContain('protected');
+    expect(byId).not.toContain('UNPROTECTED');
+  });
+
+  it('--html writes a report to --out', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lightapi-'));
+    const file = path.join(dir, 'routes.html');
+    await run('routes', nested, '--html', '--out', file);
+    const html = fs.readFileSync(file, 'utf8');
+    expect(html).toContain('<!doctype html>');
+    expect(html).toContain('/api/users/:id');
+    expect(html).toContain('UNPROTECTED');
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe('table rendering', () => {
+  const colors = pc.createColors(true);
+
+  it('paints UNPROTECTED red', () => {
+    const out = renderRoutesTable(scanRoutes(basic), colors);
+    const ESC = String.fromCharCode(27);
+    expect(out).toContain(`${ESC}[1m${ESC}[31mUNPROTECTED`);
+  });
+
+  it('summarises counts and lists unresolved routes with reasons', () => {
+    const out = renderRoutesTable(scanRoutes(nested), pc.createColors(false));
+    expect(out).toContain('13 routes, 7 unprotected, 3 unresolved');
+    expect(out).toContain('Unresolved:');
+    expect(out).toContain('./routes/legacy');
+  });
+
+  it('does not flag unfollowed mounts (USE) as unprotected endpoints', () => {
+    const out = renderRoutesTable(scanRoutes(nested), pc.createColors(false));
+    const legacy = out.split('\n').find((l) => l.startsWith('USE'))!;
+    expect(legacy).not.toContain('UNPROTECTED');
+  });
+
+  it('handles an empty result', () => {
+    expect(renderRoutesTable([], pc.createColors(false))).toContain('No Express routes found');
+  });
+});
+
+describe('html rendering', () => {
+  it('escapes untrusted text', () => {
+    const route: RouteInfo = {
+      method: 'GET',
+      path: '/<script>alert(1)</script>',
+      file: 'a.ts',
+      line: 1,
+      middleware: ['<b>x</b>'],
+      resolved: true,
+    };
+    const html = renderRoutesHtml([route]);
+    expect(html).not.toContain('<script>alert(1)</script>');
+    expect(html).toContain('&lt;script&gt;');
+    expect(html).toContain('&lt;b&gt;x&lt;/b&gt;');
+  });
+});

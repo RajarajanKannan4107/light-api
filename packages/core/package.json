@@ -1,0 +1,21 @@
+{
+  "name": "@lightapi/core",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Analysis engine for lightapi (bundled into the lightapi CLI)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsup"
+  },
+  "dependencies": {
+    "ts-morph": "^26.0.0"
+  }
+}

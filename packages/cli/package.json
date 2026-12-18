@@ -1,0 +1,28 @@
+{
+  "name": "lightapi",
+  "version": "0.1.0",
+  "description": "Lightweight backend dev toolkit CLI for Express + Mongoose projects",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "lightapi": "./dist/bin.js"
+  },
+  "scripts": {
+    "build": "tsup"
+  },
+  "dependencies": {
+    "commander": "^13.0.0",
+    "picocolors": "^1.1.0",
+    "ts-morph": "^26.0.0"
+  },
+  "devDependencies": {
+    "@lightapi/core": "*"
+  }
+}
