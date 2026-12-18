@@ -3,7 +3,7 @@ import path from 'node:path';
 import { Node, Project, SyntaxKind, ts } from 'ts-morph';
 import type { CallExpression, SourceFile } from 'ts-morph';
 import { UNRESOLVED } from './types.js';
-import type { RouteInfo } from './types.js';
+import type { RouteInfo, RouteScanResult } from './types.js';
 
 const HTTP_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'all']);
 const EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts'];
@@ -62,6 +62,14 @@ type RouterResolution =
  * Anything that cannot be determined is returned with `resolved: false` and a `reason`.
  */
 export function scanRoutes(dir = '.'): RouteInfo[] {
+  return scanRoutesDetailed(dir).routes;
+}
+
+/**
+ * Same as `scanRoutes`, plus the list of global middleware registered at the app level
+ * that applies as a leading prefix to all resolved routes.
+ */
+export function scanRoutesDetailed(dir = '.'): RouteScanResult {
   const root = path.resolve(dir);
   if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
     throw new Error(`Not a directory: ${dir}`);
@@ -78,7 +86,7 @@ class Scanner {
     this.project = createProject(root);
   }
 
-  run(): RouteInfo[] {
+  run(): RouteScanResult {
     const files = this.project
       .getSourceFiles()
       .sort((a, b) => a.getFilePath().localeCompare(b.getFilePath()));
@@ -88,9 +96,11 @@ class Scanner {
     const out: RouteInfo[] = [];
     const visited = new Set<RouterNode>();
     const nodes = [...this.registry.values()];
-    for (const app of nodes.filter((n) => n.isApp)) {
+    const apps = nodes.filter((n) => n.isApp);
+    for (const app of apps) {
       this.walk(app, '', [], undefined, visited, new Set(), out);
     }
+    const appRouteCount = out.length;
     const orphanReason = (n: RouterNode) =>
       `router "${n.name}" is never mounted in the scanned code, so its full path is unknown`;
     for (const node of nodes.filter((n) => !n.isApp && !n.mounted)) {
@@ -102,7 +112,9 @@ class Scanner {
         this.walk(node, '', [], orphanReason(node), visited, new Set(), out);
       }
     }
-    return [...out, ...this.loose];
+    const routes = [...out, ...this.loose];
+    const globalMiddleware = computeGlobalMiddleware(apps, out.slice(0, appRouteCount), routes);
+    return { routes, globalMiddleware };
   }
 
   // ---------------------------------------------------------------- registry
@@ -696,6 +708,46 @@ function segments(p: string): string[] {
 function joinPaths(a: string, b: string): string {
   const joined = '/' + [...segments(a), ...segments(b)].join('/');
   return joined;
+}
+
+function commonPrefix(lists: string[][]): string[] {
+  if (lists.length === 0) return [];
+  const first = lists[0]!;
+  let len = first.length;
+  for (let i = 1; i < lists.length; i++) {
+    const cur = lists[i]!;
+    len = Math.min(len, cur.length);
+    for (let j = 0; j < len; j++) {
+      if (cur[j] !== first[j]) {
+        len = j;
+        break;
+      }
+    }
+    if (len === 0) return [];
+  }
+  return first.slice(0, len);
+}
+
+function computeGlobalMiddleware(
+  apps: RouterNode[],
+  appRoutes: RouteInfo[],
+  allRoutes: RouteInfo[],
+): string[] {
+  if (apps.length === 0) return [];
+  const appGlobals = apps.map((app) =>
+    app.items
+      .filter(
+        (item): item is UseItem =>
+          item.kind === 'use' && item.path !== undefined && segments(item.path).length === 0,
+      )
+      .flatMap((item) => item.mw),
+  );
+  const candidate = commonPrefix(appGlobals);
+  if (candidate.length === 0) return [];
+  const resolved = allRoutes.filter((r) => r.resolved);
+  const sample = resolved.length > 0 ? resolved : appRoutes;
+  if (sample.length === 0) return [];
+  return commonPrefix([candidate, ...sample.map((r) => r.middleware)]);
 }
 
 /** Does middleware mounted at `use` apply to `target` (both relative to the same router)? */

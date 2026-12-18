@@ -15,6 +15,12 @@ export interface RouteInfo {
   reason?: string;
 }
 
+export interface RouteScanResult {
+  routes: RouteInfo[];
+  /** Middleware registered globally at the app level that applies to all resolved routes. */
+  globalMiddleware: string[];
+}
+
 export const UNRESOLVED = 'unresolved';
 
 /** Middleware names matching this are treated as authentication. */

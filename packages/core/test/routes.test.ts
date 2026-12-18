@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { isProtected, scanRoutes } from '../src/index.js';
+import { isProtected, scanRoutes, scanRoutesDetailed } from '../src/index.js';
 import type { RouteInfo } from '../src/index.js';
 
 const fixtures = fileURLToPath(new URL('../../../fixtures/', import.meta.url));
@@ -132,5 +132,17 @@ describe('scanRoutes: errors', () => {
 
   it('returns an empty list for a directory with no Express code', () => {
     expect(scanRoutes(path.join(fixtures, 'express-basic', 'middleware'))).toEqual([]);
+  });
+});
+
+describe('scanRoutesDetailed', () => {
+  it('reports global app.use() middleware separately from route-specific middleware', () => {
+    const basicResult = scanRoutesDetailed(fixture('express-basic'));
+    expect(basicResult.globalMiddleware).toEqual(['express.json()']);
+    expect(basicResult.routes).toEqual(scanRoutes(fixture('express-basic')));
+
+    const nestedResult = scanRoutesDetailed(fixture('express-nested'));
+    expect(nestedResult.globalMiddleware).toEqual(['express.json()']);
+    expect(nestedResult.routes).toEqual(scanRoutes(fixture('express-nested')));
   });
 });

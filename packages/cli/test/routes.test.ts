@@ -34,15 +34,31 @@ describe('lightapi routes', () => {
     expect(parsed[0]).toMatchObject({ method: 'GET', path: '/health', file: 'app.ts' });
   });
 
-  it('prints a table that marks unprotected routes', async () => {
+  it('prints a table that marks unprotected routes and hoists global middleware', async () => {
     const out = await run('routes', basic);
+    expect(out).toContain('Global middleware: express.json()');
     expect(out).toContain('METHOD');
     expect(out).toContain('/users/:id');
     const health = out.split('\n').find((l) => l.includes('/health'))!;
     expect(health).toContain('UNPROTECTED');
+    expect(health).not.toContain('express.json()');
+    const postUsers = out.split('\n').find((l) => l.includes('POST') && l.includes('/users'))!;
+    expect(postUsers).toContain('validateBody');
+    expect(postUsers).not.toContain('express.json()');
     const byId = out.split('\n').find((l) => l.includes('GET') && l.includes('/users/:id'))!;
     expect(byId).toContain('protected');
+    expect(byId).toContain('authenticate');
     expect(byId).not.toContain('UNPROTECTED');
+    expect(byId).not.toContain('express.json()');
+  });
+
+  it('--verbose shows all middleware including global on every row', async () => {
+    const out = await run('routes', basic, '--verbose');
+    expect(out).not.toContain('Global middleware:');
+    const health = out.split('\n').find((l) => l.includes('/health'))!;
+    expect(health).toContain('express.json()');
+    const postUsers = out.split('\n').find((l) => l.includes('POST') && l.includes('/users'))!;
+    expect(postUsers).toContain('express.json(), validateBody');
   });
 
   it('--html writes a report to --out', async () => {
@@ -81,6 +97,44 @@ describe('table rendering', () => {
 
   it('handles an empty result', () => {
     expect(renderRoutesTable([], pc.createColors(false))).toContain('No Express routes found');
+  });
+
+  it('still detects protection when global middleware contains auth', () => {
+    const routes: RouteInfo[] = [
+      {
+        method: 'GET',
+        path: '/a',
+        file: 'a.ts',
+        line: 1,
+        middleware: ['authenticate', 'cache'],
+        resolved: true,
+      },
+      {
+        method: 'GET',
+        path: '/b',
+        file: 'a.ts',
+        line: 2,
+        middleware: ['authenticate'],
+        resolved: true,
+      },
+    ];
+    const compact = renderRoutesTable(routes, {
+      colors: pc.createColors(false),
+      globalMiddleware: ['authenticate'],
+    });
+    expect(compact).toContain('Global middleware: authenticate');
+    const rowA = compact.split('\n').find((l) => l.includes('/a'))!;
+    expect(rowA).toContain('protected');
+    expect(rowA).toContain('cache');
+    expect(rowA).not.toContain('authenticate');
+
+    const verbose = renderRoutesTable(routes, {
+      colors: pc.createColors(false),
+      verbose: true,
+      globalMiddleware: ['authenticate'],
+    });
+    expect(verbose).not.toContain('Global middleware:');
+    expect(verbose.split('\n').find((l) => l.includes('/a'))!).toContain('authenticate, cache');
   });
 });
 
