@@ -4,6 +4,8 @@ import { createRequire } from 'node:module';
 import { Command } from 'commander';
 import YAML from 'yaml';
 import { generateOpenApi, scanRoutesDetailed } from '@lightapi/core';
+import { parseDelay, parseErrorRate, parsePort, runMock } from './mock/command.js';
+import type { MockCliOptions } from './mock/command.js';
 import { renderRoutesHtml, renderRoutesTable } from './render/routes.js';
 
 const require = createRequire(import.meta.url);
@@ -77,6 +79,25 @@ export function buildProgram(): Command {
       } else {
         console.log(rendered);
       }
+    });
+
+  program
+    .command('mock')
+    .description('Serve every route with fake JSON generated from an OpenAPI spec')
+    .argument(
+      '[openapi]',
+      'OpenAPI JSON or YAML file. If omitted, scan the current directory. A directory path is scanned too.',
+    )
+    .option('--port <port>', 'port to listen on', parsePort, 4000)
+    .option('--delay <ms>', 'wait this many milliseconds before each response', parseDelay, 0)
+    .option(
+      '--error-rate <rate>',
+      'probability from 0 to 1 of returning HTTP 500',
+      parseErrorRate,
+      0,
+    )
+    .action(async (openapi: string | undefined, opts: MockCliOptions) => {
+      await runMock(openapi, opts);
     });
 
   return program;
