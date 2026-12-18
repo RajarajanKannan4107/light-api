@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -144,5 +145,104 @@ describe('scanRoutesDetailed', () => {
     const nestedResult = scanRoutesDetailed(fixture('express-nested'));
     expect(nestedResult.globalMiddleware).toEqual(['express.json()']);
     expect(nestedResult.routes).toEqual(scanRoutes(fixture('express-nested')));
+
+    const fastifyResult = scanRoutesDetailed(fixture('fastify-basic'));
+    expect(fastifyResult.globalMiddleware).toEqual(['requestLogger']);
+    expect(fastifyResult.routes).toEqual(scanRoutes(fixture('fastify-basic')));
+  });
+});
+
+describe('scanRoutes: fastify-basic', () => {
+  const routes = scanRoutes(fixture('fastify-basic'));
+
+  it('scans shorthand routes, full route() objects, registered plugins, and hooks', () => {
+    expect(summary(routes)).toEqual([
+      'GET /health [requestLogger] true',
+      'GET /users [requestLogger] true',
+      'POST /users [requestLogger, validateBody] true',
+      'GET /users/:id [requestLogger, authenticate] true',
+      'DELETE /users/:id [requestLogger, authenticate, requireAdmin] true',
+      'GET /orders [requestLogger] true',
+      'POST /orders [requestLogger, authenticate] true',
+      'GET /admin/stats [requestLogger, verifyToken] true',
+      'GET unresolved [requestLogger] false',
+    ]);
+  });
+
+  it('records file and line of each definition, including imported plugins', () => {
+    const health = routes.find((r) => r.path === '/health')!;
+    expect(health.file).toBe('app.ts');
+    expect(health.line).toBe(lineOf('fastify-basic', 'app.ts', "app.get('/health'"));
+
+    const del = routes.find((r) => r.method === 'DELETE' && r.path === '/users/:id')!;
+    expect(del.file).toBe('routes/users.ts');
+    expect(del.line).toBe(lineOf('fastify-basic', 'routes/users.ts', "fastify.delete('/:id'"));
+  });
+
+  it('reports non-static Fastify paths as unresolved with a reason', () => {
+    const r = routes.find((x) => !x.resolved)!;
+    expect(r.path).toBe('unresolved');
+    expect(r.reason).toContain('METRICS_PATH');
+  });
+
+  it('flags Fastify routes without auth-like hooks or preHandlers as unprotected', () => {
+    const unprotected = routes.filter((r) => !isProtected(r)).map((r) => `${r.method} ${r.path}`);
+    expect(unprotected).toEqual([
+      'GET /health',
+      'GET /users',
+      'POST /users',
+      'GET /orders',
+      'GET unresolved',
+    ]);
+  });
+});
+
+describe('scanRoutes: fastify edge cases', () => {
+  it('handles array methods, fp() wrappers, unresolved plugins, and orphan plugins', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lightapi-fastify-'));
+    try {
+      fs.writeFileSync(
+        path.join(dir, 'app.ts'),
+        `
+import Fastify from 'fastify';
+import fp from 'fastify-plugin';
+import missingPlugin from './routes/missing';
+
+const app = Fastify();
+const wrapped = fp(async (instance) => {
+  instance.get('/wrapped', async () => 'ok');
+});
+
+app.register(wrapped, { prefix: '/v1' });
+app.register(missingPlugin, { prefix: '/legacy' });
+app.route({
+  method: ['GET', 'HEAD'],
+  url: '/ping',
+  handler: async () => 'pong',
+});
+`,
+      );
+      fs.writeFileSync(
+        path.join(dir, 'orphan.ts'),
+        `
+import type { FastifyInstance } from 'fastify';
+export async function orphanPlugin(fastify: FastifyInstance) {
+  fastify.get('/ghost', async () => 'boo');
+}
+`,
+      );
+      const routes = scanRoutes(dir);
+      expect(summary(routes)).toEqual([
+        'GET /v1/wrapped [] true',
+        'USE /legacy [] false',
+        'GET /ping [] true',
+        'HEAD /ping [] true',
+        'GET /ghost [] false',
+      ]);
+      expect(routes.find((r) => r.path === '/legacy')!.reason).toContain('./routes/missing');
+      expect(routes.find((r) => r.path === '/ghost')!.reason).toContain('never registered');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

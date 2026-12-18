@@ -12,6 +12,7 @@ import { renderRoutesHtml, renderRoutesTable } from '../src/render/routes.js';
 const fixtures = fileURLToPath(new URL('../../../fixtures/', import.meta.url));
 const basic = path.join(fixtures, 'express-basic');
 const nested = path.join(fixtures, 'express-nested');
+const fastifyBasic = path.join(fixtures, 'fastify-basic');
 
 async function run(...args: string[]): Promise<string> {
   const log = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -70,6 +71,17 @@ describe('lightapi routes', () => {
     expect(html).toContain('/api/users/:id');
     expect(html).toContain('UNPROTECTED');
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('scans Fastify fixtures and hoists global hooks', async () => {
+    const out = await run('routes', fastifyBasic);
+    expect(out).toContain('Global middleware: requestLogger');
+    expect(out).toContain('/users/:id');
+    expect(out).toContain('/admin/stats');
+    const stats = out.split('\n').find((l) => l.includes('/admin/stats'))!;
+    expect(stats).toContain('protected');
+    expect(stats).toContain('verifyToken');
+    expect(stats).not.toContain('requestLogger');
   });
 });
 
