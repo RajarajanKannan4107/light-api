@@ -32,6 +32,7 @@ export interface MockableSpec {
   components?: {
     schemas?: Record<string, JsonSchema>;
     responses?: Record<string, MockResponseObject>;
+    securitySchemes?: Record<string, unknown>;
   };
 }
 

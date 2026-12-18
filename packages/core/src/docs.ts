@@ -363,12 +363,13 @@ function valueSchema(expr: Node, seen: Set<TsSymbol>): OpenApiSchema {
   if (Node.isStringLiteral(node) || Node.isNoSubstitutionTemplateLiteral(node)) {
     return { type: 'string' };
   }
+  if (Node.isTemplateExpression(node)) return { type: 'string' };
   if (Node.isNumericLiteral(node)) return { type: 'number' };
   if (node.getKind() === SyntaxKind.TrueKeyword || node.getKind() === SyntaxKind.FalseKeyword) {
     return { type: 'boolean' };
   }
   if (Node.isPrefixUnaryExpression(node)) {
-    const op = node.getOperatorToken().getKind();
+    const op = node.getOperatorToken();
     const operand = stripExpr(node.getOperand());
     if (
       (op === SyntaxKind.PlusToken || op === SyntaxKind.MinusToken) &&
@@ -387,7 +388,14 @@ function schemaFromObject(obj: ObjectLiteralExpression, seen: Set<TsSymbol>): Op
   for (const prop of obj.getProperties()) {
     if (Node.isSpreadAssignment(prop) || !isDataProperty(prop)) continue;
     if (Node.isShorthandPropertyAssignment(prop)) {
-      properties[prop.getName()] = valueSchema(prop.getNameNode(), seen);
+      const decl = prop.getValueSymbol()?.getDeclarations()[0];
+      const init =
+        decl &&
+        Node.isVariableDeclaration(decl) &&
+        String(decl.getVariableStatement()?.getDeclarationKind()) === 'const'
+          ? decl.getInitializer()
+          : undefined;
+      properties[prop.getName()] = valueSchema(init ?? prop.getNameNode(), seen);
       continue;
     }
     if (!Node.isPropertyAssignment(prop)) continue;
