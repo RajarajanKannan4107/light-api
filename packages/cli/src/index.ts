@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { Command } from 'commander';
-import { scanRoutesDetailed } from '@lightapi/core';
+import YAML from 'yaml';
+import { generateOpenApi, scanRoutesDetailed } from '@lightapi/core';
 import { renderRoutesHtml, renderRoutesTable } from './render/routes.js';
 
 const require = createRequire(import.meta.url);
@@ -15,6 +16,11 @@ export interface RoutesOptions {
   out: string;
 }
 
+export interface DocsOptions {
+  yaml?: boolean;
+  out?: string;
+}
+
 export function buildProgram(): Command {
   const program = new Command();
   program
@@ -24,7 +30,7 @@ export function buildProgram(): Command {
 
   program
     .command('routes')
-    .description('List every Express route, with mount paths combined and auth flagged')
+    .description('List every Express or Fastify route, with mount paths combined and auth flagged')
     .argument('[dir]', 'directory to scan', '.')
     .option('--json', 'print routes as JSON')
     .option('--html', 'also write an HTML report')
@@ -47,6 +53,30 @@ export function buildProgram(): Command {
           ? JSON.stringify(routes, null, 2)
           : renderRoutesTable(routes, { verbose: opts.verbose, globalMiddleware }),
       );
+    });
+
+  program
+    .command('docs')
+    .description('Generate an OpenAPI 3.0 specification from scanned routes')
+    .argument('[dir]', 'directory to scan', '.')
+    .option('--yaml', 'output YAML instead of JSON')
+    .option('--out <file>', 'write the spec to a file instead of stdout')
+    .action((dir: string, opts: DocsOptions) => {
+      const { spec, unresolved } = generateOpenApi(dir);
+      if (unresolved.length > 0) {
+        console.error(`Unresolved routes omitted from OpenAPI spec (${unresolved.length}):`);
+        for (const r of unresolved) {
+          console.error(`  ${r.file}:${r.line}  ${r.method} ${r.path}  ${r.reason}`);
+        }
+      }
+      const rendered = opts.yaml ? YAML.stringify(spec).trimEnd() : JSON.stringify(spec, null, 2);
+      if (opts.out) {
+        const file = path.resolve(opts.out);
+        fs.writeFileSync(file, `${rendered}\n`, 'utf8');
+        console.error(`Wrote ${file}`);
+      } else {
+        console.log(rendered);
+      }
     });
 
   return program;

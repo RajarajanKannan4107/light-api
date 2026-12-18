@@ -24,8 +24,9 @@ import {
   unwrap,
 } from '../scan-utils.js';
 import type { Location, PathValue } from '../scan-utils.js';
+import type { AdapterScanResult, ScannedRouteEntry } from './express.js';
 import { UNRESOLVED } from '../types.js';
-import type { RouteInfo, RouteScanResult } from '../types.js';
+import type { RouteInfo } from '../types.js';
 
 const HOOK_STAGES = ['onRequest', 'preParsing', 'preValidation', 'preHandler'] as const;
 const HOOK_ORDER = new Map<string, number>(HOOK_STAGES.map((s, i) => [s, i]));
@@ -51,6 +52,7 @@ interface RouteItem extends Location {
   path: PathValue;
   pathReason?: string;
   mw: string[];
+  handlerNodes: Node[];
   extraReason?: string;
 }
 
@@ -80,7 +82,7 @@ export function scanFastify(
   project: Project,
   root: string,
   claimedCalls: Set<CallExpression>,
-): RouteScanResult {
+): AdapterScanResult {
   return new FastifyScanner(project, root, claimedCalls).run();
 }
 
@@ -94,7 +96,7 @@ class FastifyScanner {
     private readonly claimedCalls: Set<CallExpression>,
   ) {}
 
-  run(): RouteScanResult {
+  run(): AdapterScanResult {
     const files = this.project
       .getSourceFiles()
       .sort((a, b) => a.getFilePath().localeCompare(b.getFilePath()));
@@ -103,7 +105,7 @@ class FastifyScanner {
     this.discoverRegisteredPlugins(files);
     for (const sf of files) this.collectItems(sf);
 
-    const out: RouteInfo[] = [];
+    const out: ScannedRouteEntry[] = [];
     const visited = new Set<ScopeNode>();
     const nodes = uniqueScopes(this.scopeByNode.values());
     const apps = nodes.filter((n) => n.isApp);
@@ -123,8 +125,12 @@ class FastifyScanner {
       }
     }
 
-    const globalMiddleware = computeGlobalMiddleware(apps, out.slice(0, appRouteCount), out);
-    return { routes: out, globalMiddleware };
+    const globalMiddleware = computeGlobalMiddleware(
+      apps,
+      out.slice(0, appRouteCount).map((e) => e.info),
+      out.map((e) => e.info),
+    );
+    return { entries: out, globalMiddleware };
   }
 
   // ---------------------------------------------------------------- registration
@@ -448,10 +454,17 @@ class FastifyScanner {
     let mw: string[] = [];
     let extraReason: string | undefined;
 
+    let handlerNode: Node | undefined;
     if (args.length === 2) {
       const maybeObj = resolveObjectLiteral(args[1]!);
-      if (maybeObj) mw = extractOptionHooks(maybeObj);
+      if (maybeObj) {
+        mw = extractOptionHooks(maybeObj);
+        handlerNode = propertyInitializer(maybeObj, 'handler');
+      } else {
+        handlerNode = args[1]!;
+      }
     } else {
+      handlerNode = args[args.length - 1]!;
       const opts = resolveObjectLiteral(args[1]!);
       if (opts) {
         mw = extractOptionHooks(opts);
@@ -467,6 +480,7 @@ class FastifyScanner {
         path: value,
         pathReason: reason,
         mw,
+        handlerNodes: handlerNode ? [handlerNode] : [],
         extraReason,
         ...loc,
       });
@@ -487,6 +501,7 @@ class FastifyScanner {
         methodReason: `route() options \`${compact(arg.getText())}\` could not be evaluated statically`,
         path: undefined,
         mw: [],
+        handlerNodes: [],
         ...loc,
       });
       return;
@@ -499,6 +514,7 @@ class FastifyScanner {
       ? pathValues(urlNode)
       : { values: [undefined] as PathValue[], reason: 'route() is missing a url' };
     const mw = extractOptionHooks(opts);
+    const handlerNode = propertyInitializer(opts, 'handler');
 
     for (const m of methods.values) {
       for (const p of paths.values) {
@@ -509,6 +525,7 @@ class FastifyScanner {
           path: p,
           pathReason: paths.reason,
           mw,
+          handlerNodes: handlerNode ? [handlerNode] : [],
           ...loc,
         });
       }
@@ -524,7 +541,7 @@ class FastifyScanner {
     unresolvedReason: string | undefined,
     visited: Set<ScopeNode>,
     stack: Set<ScopeNode>,
-    out: RouteInfo[],
+    out: ScannedRouteEntry[],
   ): void {
     if (stack.has(node)) return;
     stack.add(node);
@@ -545,23 +562,29 @@ class FastifyScanner {
         if (item.methodReason) reasons.push(item.methodReason);
         if (item.extraReason) reasons.push(item.extraReason);
         out.push({
-          method: item.method ?? UNRESOLVED,
-          path: fullPath ?? UNRESOLVED,
-          file: item.file,
-          line: item.line,
-          middleware: [...scopeMw, ...item.mw],
-          resolved: reasons.length === 0 && item.method !== undefined && fullPath !== undefined,
-          ...(reasons.length > 0 ? { reason: reasons.join('; ') } : {}),
+          info: {
+            method: item.method ?? UNRESOLVED,
+            path: fullPath ?? UNRESOLVED,
+            file: item.file,
+            line: item.line,
+            middleware: [...scopeMw, ...item.mw],
+            resolved: reasons.length === 0 && item.method !== undefined && fullPath !== undefined,
+            ...(reasons.length > 0 ? { reason: reasons.join('; ') } : {}),
+          },
+          handlerNodes: item.handlerNodes,
         });
       } else if (item.kind === 'unresolved-mount') {
         out.push({
-          method: 'USE',
-          path: fullPath ?? UNRESOLVED,
-          file: item.file,
-          line: item.line,
-          middleware: scopeMw,
-          resolved: false,
-          reason: [...reasons, item.reason].join('; '),
+          info: {
+            method: 'USE',
+            path: fullPath ?? UNRESOLVED,
+            file: item.file,
+            line: item.line,
+            middleware: scopeMw,
+            resolved: false,
+            reason: [...reasons, item.reason].join('; '),
+          },
+          handlerNodes: [],
         });
       } else {
         this.walk(

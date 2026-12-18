@@ -19,7 +19,17 @@ import {
 } from '../scan-utils.js';
 import type { Location, PathValue } from '../scan-utils.js';
 import { UNRESOLVED } from '../types.js';
-import type { RouteInfo, RouteScanResult } from '../types.js';
+import type { RouteInfo } from '../types.js';
+
+export interface ScannedRouteEntry {
+  info: RouteInfo;
+  handlerNodes: Node[];
+}
+
+export interface AdapterScanResult {
+  entries: ScannedRouteEntry[];
+  globalMiddleware: string[];
+}
 
 const LOOSE_RECEIVER = /^(app|server|api|routes?|router|\w+Router|\w+Routes)$/;
 
@@ -36,6 +46,7 @@ interface RouteItem extends Location {
   path: PathValue;
   pathReason?: string;
   mw: string[];
+  handlerNodes: Node[];
 }
 interface MountItem extends Location {
   kind: 'mount';
@@ -68,13 +79,13 @@ export function scanExpress(
   project: Project,
   root: string,
   claimedCalls: ReadonlySet<CallExpression> = new Set(),
-): RouteScanResult {
+): AdapterScanResult {
   return new ExpressScanner(project, root, claimedCalls).run();
 }
 
 class ExpressScanner {
   private readonly registry = new Map<Node, RouterNode>();
-  private readonly loose: RouteInfo[] = [];
+  private readonly loose: ScannedRouteEntry[] = [];
 
   constructor(
     private readonly project: Project,
@@ -82,14 +93,14 @@ class ExpressScanner {
     private readonly claimedCalls: ReadonlySet<CallExpression>,
   ) {}
 
-  run(): RouteScanResult {
+  run(): AdapterScanResult {
     const files = this.project
       .getSourceFiles()
       .sort((a, b) => a.getFilePath().localeCompare(b.getFilePath()));
     for (const sf of files) this.registerRouters(sf);
     for (const sf of files) this.collectItems(sf);
 
-    const out: RouteInfo[] = [];
+    const out: ScannedRouteEntry[] = [];
     const visited = new Set<RouterNode>();
     const nodes = [...this.registry.values()];
     const apps = nodes.filter((n) => n.isApp);
@@ -107,9 +118,13 @@ class ExpressScanner {
         this.walk(node, '', [], orphanReason(node), visited, new Set(), out);
       }
     }
-    const routes = [...out, ...this.loose];
-    const globalMiddleware = computeGlobalMiddleware(apps, out.slice(0, appRouteCount), routes);
-    return { routes, globalMiddleware };
+    const entries = [...out, ...this.loose];
+    const globalMiddleware = computeGlobalMiddleware(
+      apps,
+      out.slice(0, appRouteCount).map((e) => e.info),
+      entries.map((e) => e.info),
+    );
+    return { entries, globalMiddleware };
   }
 
   private registerRouters(sf: SourceFile): void {
@@ -295,6 +310,7 @@ class ExpressScanner {
         path: value,
         pathReason: reason,
         mw,
+        handlerNodes: flat,
         ...loc,
       });
     }
@@ -363,14 +379,18 @@ class ExpressScanner {
     if (!local.startsWith('/')) return;
     const callee = call.getExpression() as PropertyAccessExpression;
     const loc = locate(this.root, callee.getNameNode());
+    const flat = flatten(args.slice(1));
     this.loose.push({
-      method: verb.toUpperCase(),
-      path: local,
-      file: loc.file,
-      line: loc.line,
-      middleware: flatten(args.slice(1)).slice(0, -1).map(middlewareName),
-      resolved: false,
-      reason: `receiver "${target.getText()}" is not a known Express app or router (path shown is local)`,
+      info: {
+        method: verb.toUpperCase(),
+        path: local,
+        file: loc.file,
+        line: loc.line,
+        middleware: flat.slice(0, -1).map(middlewareName),
+        resolved: false,
+        reason: `receiver "${target.getText()}" is not a known Express app or router (path shown is local)`,
+      },
+      handlerNodes: flat,
     });
   }
 
@@ -381,7 +401,7 @@ class ExpressScanner {
     unresolvedReason: string | undefined,
     visited: Set<RouterNode>,
     stack: Set<RouterNode>,
-    out: RouteInfo[],
+    out: ScannedRouteEntry[],
   ): void {
     if (stack.has(node)) return;
     stack.add(node);
@@ -419,23 +439,29 @@ class ExpressScanner {
 
       if (item.kind === 'route') {
         out.push({
-          method: item.method,
-          path: fullPath ?? UNRESOLVED,
-          file: item.file,
-          line: item.line,
-          middleware: [...mw, ...item.mw],
-          resolved: reasons.length === 0 && fullPath !== undefined,
-          ...(reasons.length > 0 ? { reason: reasons.join('; ') } : {}),
+          info: {
+            method: item.method,
+            path: fullPath ?? UNRESOLVED,
+            file: item.file,
+            line: item.line,
+            middleware: [...mw, ...item.mw],
+            resolved: reasons.length === 0 && fullPath !== undefined,
+            ...(reasons.length > 0 ? { reason: reasons.join('; ') } : {}),
+          },
+          handlerNodes: item.handlerNodes,
         });
       } else if (item.kind === 'unresolved-mount') {
         out.push({
-          method: 'USE',
-          path: fullPath ?? UNRESOLVED,
-          file: item.file,
-          line: item.line,
-          middleware: [...mw, ...item.mw],
-          resolved: false,
-          reason: [...reasons, item.reason].join('; '),
+          info: {
+            method: 'USE',
+            path: fullPath ?? UNRESOLVED,
+            file: item.file,
+            line: item.line,
+            middleware: [...mw, ...item.mw],
+            resolved: false,
+            reason: [...reasons, item.reason].join('; '),
+          },
+          handlerNodes: [],
         });
       } else {
         this.walk(
